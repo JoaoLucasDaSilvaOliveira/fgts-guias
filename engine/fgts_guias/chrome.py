@@ -103,10 +103,15 @@ class ChromeSession:
     async def reset_authentication(self):
         await self.context.clear_cookies(domain=re.compile(
             r'(^|\.)(acesso\.gov\.br|receitafederal\.gov\.br|receita\.fazenda\.gov\.br|fgtsdigital\.sistema\.gov\.br)$'))
-        for origin in ['https://sso.acesso.gov.br', 'https://servicos.receitafederal.gov.br',
-                       'https://dctfweb.cav.receita.fazenda.gov.br', 'https://cav.receita.fazenda.gov.br',
-                       'https://fgtsdigital.sistema.gov.br']:
-            await self.cdp.send('Storage.clearDataForOrigin', {'origin':origin, 'storageTypes':'cookies,local_storage'})
+        page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+        session = await self.context.new_cdp_session(page)
+        try:
+            for origin in ['https://sso.acesso.gov.br', 'https://servicos.receitafederal.gov.br',
+                           'https://dctfweb.cav.receita.fazenda.gov.br', 'https://cav.receita.fazenda.gov.br',
+                           'https://fgtsdigital.sistema.gov.br']:
+                await session.send('Storage.clearDataForOrigin', {'origin':origin, 'storageTypes':'cookies,local_storage'})
+        finally:
+            await session.detach()
 
     async def download(self, page, action, timeout=60):
         """Capture Chrome's completed download for this page, including CDP sessions."""

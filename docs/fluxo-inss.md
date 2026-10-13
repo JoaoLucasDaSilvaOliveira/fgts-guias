@@ -64,6 +64,8 @@ Observação em 13/10/2026: o CNPJ informado pelo operador foi preenchido e **Pr
 
 Com CNPJ e perfil conferidos, clicar no botão **Representar** do formulário, distinguindo-o do controle que expande a seção com o mesmo texto. Aguardar o processamento sem repetir o clique.
 
+Se aparecer **Aguarde, pelo menos, 30 segundos para representar outra pessoa.**, recarregar a página, preencher novamente o CNPJ e o tipo de representação e tentar outra vez. Revalidar a representação atual antes de continuar. A recuperação automática recarrega uma vez; se a mensagem persistir, pausar para o operador, sem entrar em um ciclo de recargas.
+
 Essa ação também pode abrir CAPTCHA, mesmo com o usuário já autenticado. Se surgir, pausar e entregar o controle ao operador. Nesta etapa a URL pode continuar na base da Receita tanto durante o desafio quanto após a representação; não usar somente a URL como confirmação de sucesso. Após o operador resolver, observar a identificação da empresa representada e eventuais erros antes de acessar o serviço.
 
 Observação em 13/10/2026: **Representar** foi clicado. O portal exibiu **Carregando** e depois um **Desafio hCaptcha**. A representação ainda não foi confirmada; o desafio ficou sob controle do operador.

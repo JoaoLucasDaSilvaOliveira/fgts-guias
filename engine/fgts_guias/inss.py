@@ -7,6 +7,7 @@ import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
+from playwright.async_api import Error as PlaywrightError
 from .browser import Portal, Attention, chrome_path
 from .domain import digits, money, safe_filename
 from .inss_pdf import darf_values, validate_darf
@@ -65,7 +66,12 @@ class InssPortal(Portal):
         for frame in page.frames:
             if frame == page.main_frame or 'captcha' not in frame.url.lower():
                 continue
-            owner = await frame.frame_element()
+            try:
+                owner = await frame.frame_element()
+            except PlaywrightError:
+                if frame.is_detached():
+                    return True  # Recheck on the next poll after the navigation settles.
+                raise
             if not await owner.is_visible():
                 continue
             if not await owner.evaluate("el => { for (let n=el; n; n=n.parentElement) { if (Number(getComputedStyle(n).opacity) === 0) return false; } return true; }"):
@@ -100,7 +106,7 @@ class InssPortal(Portal):
             return self.rfb_page.url == BASE and await self.rfb_page.locator('#avatar-dropdown-trigger').is_visible()
         if self.page.url.startswith(DCTF) and self.page.url.endswith('Captcha.aspx'):
             await self.page.locator('#ctl00_cphConteudo_btnProsseguir').click()
-            await self.page.wait_for_url('**/ListaDctfs.aspx', timeout=10000)
+            await self.page.wait_for_url('**/ListaDctfs.aspx', timeout=30000, wait_until='domcontentloaded')
         return self.page.url.startswith(DCTF) and not self.page.url.endswith('Captcha.aspx')
 
     async def guard(self, checkpoint=True):
@@ -124,7 +130,7 @@ class InssPortal(Portal):
                 if await control.is_visible():
                     raise Attention('Um aviso inicial continua bloqueando o portal. Feche-o no Chrome e retome.')
 
-    async def profile(self, company, settings):
+    async def profile(self, company, settings, representation_retry=False):
         self.page = self.rfb_page
         await self.checkpoint()
         await self.request_certificate()
@@ -137,9 +143,9 @@ class InssPortal(Portal):
         await self.optional(self.page.get_by_role('link', name='Pular Tutorial', exact=True))
         avatar = self.page.locator('#avatar-dropdown-trigger')
         if not await avatar.is_visible():
-            await self.page.get_by_role('button', name=re.compile(r'Entrar com.*gov.br')).click()
+            await self.page.get_by_role('banner').get_by_role('button', name='Entrar com gov.br', exact=True).click()
             try:
-                await self.page.wait_for_url(lambda url: str(url) != BASE, timeout=10000)
+                await self.page.wait_for_url(lambda url: str(url) != BASE, timeout=10000, wait_until='domcontentloaded')
             except Exception:
                 raise Attention('O acesso não redirecionou. Confira o CAPTCHA ou a mensagem do portal no Chrome.', reason='authentication')
             await self.request_certificate()
@@ -174,6 +180,14 @@ class InssPortal(Portal):
                 await enabled[0].click()
             deadline = time.monotonic() + 15
             while not await ready():
+                limited = self.page.get_by_text('Aguarde, pelo menos, 30 segundos para representar outra pessoa.', exact=True)
+                if await limited.is_visible():
+                    if representation_retry:
+                        self.representation_pending = None
+                        raise Attention('O portal continua limitando a troca de representação após recarregar. Aguarde e retome.')
+                    self.representation_pending = None
+                    await self.page.reload()
+                    return await self.profile(company, settings, representation_retry=True)
                 await self.guard()
                 if time.monotonic() > deadline:
                     raise Attention('A representação ainda não foi confirmada. Confira o CAPTCHA, a procuração ou a mensagem na sidebar.', reason='authentication')
@@ -199,14 +213,19 @@ class InssPortal(Portal):
         if not self.dctf_page or self.dctf_page.is_closed():
             self.page = self.rfb_page
             await self.page.get_by_role('tab', name='Negócios', exact=True).click()
-            async with self.context.expect_page(timeout=20000) as opened:
-                await self.page.get_by_role('link', name=re.compile(r'DCTFWeb')).click(button='middle')
-            self.dctf_page = await opened.value
+            link = self.page.get_by_role('link', name=re.compile(r'DCTFWeb'))
+            href = await link.get_attribute('href')
+            destination = urlparse(href or '')
+            if destination.scheme != 'https' or destination.hostname != 'cav.receita.fazenda.gov.br':
+                raise Attention('O link da DCTFWeb mudou. Confira o acesso ao serviço no Chrome.')
+            self.dctf_page = await self.context.new_page()
             service_page = self.dctf_page
+            self.page = service_page
             service_page.on('close', lambda *_: self.window_closed(service_page))
             await self.focus_page(service_page)
+            await service_page.goto(href, wait_until='domcontentloaded', timeout=30000)
         self.page = self.dctf_page
-        await self.page.wait_for_url(DCTF + '**', timeout=30000)
+        await self.page.wait_for_url(lambda url: str(url).startswith(DCTF), timeout=30000, wait_until='domcontentloaded')
         # TODO(INSS, operador): integrar aqui a etapa "Sou humano".
         # Manter desafios com o operador; nunca avançar sem verificação aceita.
         await self.guard()
@@ -239,7 +258,7 @@ class InssPortal(Portal):
             raise Attention('O Saldo a Pagar da listagem difere do INSS informado. Confira a tabela do app e a declaração antes de retomar.',
                 expected={'inss':company['inss']}, found={'inss':balance_value})
         await row.get_by_role('link', name='Visualizar', exact=True).click()
-        await self.page.wait_for_url('**/ResumoVinculacoes/VinculacoesCompleta.aspx', timeout=30000)
+        await self.page.wait_for_url('**/ResumoVinculacoes/VinculacoesCompleta.aspx', timeout=30000, wait_until='domcontentloaded')
         await self.employer(company)
 
     async def summary(self, company):

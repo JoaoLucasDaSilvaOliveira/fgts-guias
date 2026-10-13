@@ -55,6 +55,25 @@ class LocatorTests(unittest.IsolatedAsyncioTestCase):
         await self.page.goto(DCTF+'ListaDctfs.aspx')
         await self.portal.detail(self.company)
         self.assertEqual(await self.portal.summary(self.company),{'inss':12345})
+
+    async def test_service_opens_separate_tab_and_keeps_receita(self):
+        async def service_route(route):
+            if route.request.url.startswith(BASE):
+                await route.fulfill(body='<button role="tab">Negócios</button><a href="https://cav.receita.fazenda.gov.br/autenticacao/login/index/10015">DCTFWeb</a>',content_type='text/html; charset=utf-8')
+            elif route.request.url.startswith('https://cav.receita.fazenda.gov.br/'):
+                await route.fulfill(body=f'<script>location.href="{DCTF}ListaDctfs.aspx";</script>',content_type='text/html')
+            else:
+                await route.fulfill(body=LIST,content_type='text/html; charset=utf-8')
+        await self.context.unroute('**/*')
+        await self.context.route('**/*', service_route)
+        await self.page.goto(BASE)
+        self.portal.rfb_page = self.page
+        await self.portal.open_service()
+        self.assertIsNot(self.portal.page, self.page)
+        self.assertEqual(self.page.url, BASE)
+        self.assertTrue(self.portal.page.url.endswith('ListaDctfs.aspx'))
+        await self.portal.finish_company()
+        self.assertFalse(self.page.is_closed())
     async def test_list_difference_stops_before_opening_declared_row(self):
         await self.page.goto(DCTF+'ListaDctfs.aspx')
         with self.assertRaises(Attention): await self.portal.detail({**self.company,'inss':99999})
@@ -71,8 +90,32 @@ class LocatorTests(unittest.IsolatedAsyncioTestCase):
             for domain in ['sso.acesso.gov.br','servicos.receitafederal.gov.br','example.org']])
         chrome=self.portal.chrome
         chrome.context=self.context
-        chrome.cdp=SimpleNamespace(send=AsyncMock())
+        await self.page.goto(BASE)
+        await self.page.evaluate("localStorage.setItem('session', 'example')")
+        await self.page.goto('https://example.org')
+        await self.page.evaluate("localStorage.setItem('session', 'unrelated')")
         await chrome.reset_authentication()
         cookies=await self.context.cookies()
         self.assertEqual([cookie['domain'] for cookie in cookies],['example.org'])
-        self.assertEqual(chrome.cdp.send.await_count,5)
+        self.assertEqual(await self.page.evaluate("localStorage.getItem('session')"),'unrelated')
+        await self.page.goto(BASE)
+        self.assertIsNone(await self.page.evaluate("localStorage.getItem('session')"))
+
+    async def test_representation_limit_reloads_and_confirms_company(self):
+        visits = 0
+        async def limited_route(route):
+            nonlocal visits
+            visits += 1
+            body = PROFILE
+            if visits == 1:
+                body = body.replace("document.querySelector('representacao-atual').textContent='Procurador de: Empresa de exemplo 12.345.678/0001-95';", '')
+                body += '<div>Aguarde, pelo menos, 30 segundos para representar outra pessoa.</div>'
+            await route.fulfill(body=body,content_type='text/html; charset=utf-8')
+        await self.context.unroute('**/*')
+        await self.context.route('**/*', limited_route)
+        await self.page.goto(BASE)
+        self.portal.rfb_page = self.page
+        await self.portal.profile(self.company,{'officeCnpj':'00000000000191'})
+        self.assertEqual(visits, 2)
+        self.assertIn('12.345.678/0001-95', await self.page.locator('representacao-atual').inner_text())
+        self.assertIsNone(self.portal.representation_pending)
